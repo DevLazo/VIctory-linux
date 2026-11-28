@@ -492,7 +492,29 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
     // The rejected bytes are let go (a mapped file is unmapped) before the
     // empty library is made: nothing reads them any more.
     drop(blob);
-    let library = make(&[]).ok()?;
+    // Local fix (Linux/vkd3d-proton): the `windows` wrapper passes an empty
+    // slice's dangling, non-null pointer with length 0, which vkd3d-proton
+    // refuses with E_INVALIDARG (native D3D12 accepts it). Call the vtable
+    // with a real null pointer for the empty library instead.
+    let mut raw = core::ptr::null_mut();
+    // SAFETY: a plain COM call on a live device; a null blob of length 0 asks
+    // for an empty library, and `raw` receives an owned reference on success.
+    let hr = unsafe {
+        (Interface::vtable(device).CreatePipelineLibrary)(
+            Interface::as_raw(device),
+            core::ptr::null(),
+            0,
+            &ID3D12PipelineLibrary1::IID,
+            &mut raw,
+        )
+    };
+    if hr.is_err() || raw.is_null() {
+        tracing::warn!(code = format_args!("{:#010x}", hr.0), "host pipeline library: CreatePipelineLibrary refused an empty library");
+        return None;
+    }
+    // SAFETY: `raw` is a non-null ID3D12PipelineLibrary1 we now own.
+    let library = unsafe { ID3D12PipelineLibrary1::from_raw(raw) };
+    tracing::info!("host pipeline library: empty library made (null blob)");
     Some(Library {
         library,
         _blob: Blob::None,
