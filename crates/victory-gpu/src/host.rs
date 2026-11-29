@@ -3245,6 +3245,8 @@ pub(crate) fn settle_for_fence() {
 
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
+/// Their descriptor tables' slots were given back when they landed
+/// (`crate::list::tables_landed`): the lag is for what the lists name.
 fn land() {
     let landed: Vec<_> = {
         let mut line = line();
@@ -4953,7 +4955,7 @@ impl Host {
         let mut telling = std::time::Instant::now();
         for item in items {
             telling = match item {
-                Late::Run(flight) => {
+                Late::Run(mut flight) => {
                     last = flight.number;
                     for &i in &flight.order {
                         read_backs(flight.lists[i].host());
@@ -4964,6 +4966,9 @@ impl Host {
                     if let Some(own) = flight.own {
                         own.landed();
                     }
+                    // The card has run them: their tables' slots now, not
+                    // after the lag the lists themselves wait ([`land`]).
+                    crate::list::tables_landed(&mut flight.lists);
                     landed.push((flight.lists, flight.order));
                     crate::land::spent(crate::land::stat::READ_BACKS, telling)
                 }
@@ -5423,7 +5428,7 @@ impl Host {
             let mut landed = Vec::new();
             for item in items {
                 match item {
-                    Late::Run(flight) => {
+                    Late::Run(mut flight) => {
                         last = flight.number;
                         for &i in &flight.order {
                             read_backs(flight.lists[i].host());
@@ -5431,6 +5436,8 @@ impl Host {
                         if let Some(card) = flight.card {
                             self.card_done(card);
                         }
+                        // The card has run them: their tables' slots now.
+                        crate::list::tables_landed(&mut flight.lists);
                         landed.push((flight.lists, flight.order));
                     }
                     Late::Write(at, what, bytes) => what.write(at as *mut u8, bytes),
@@ -7903,7 +7910,11 @@ impl Batch {
                 touches.push(Touch::Part);
             }
             let mut last = 0;
-            for step in &list.deferred().copies {
+            let deferred = list.deferred();
+            // (Most steps are refreshes: room for them at once rather than
+            // regrowing `touches` step by step, profile run 20.)
+            touches.reserve(deferred.copies.len());
+            for step in &deferred.copies {
                 match step {
                     Step::Refresh(shadow, at, len) => {
                         let key = std::sync::Arc::as_ptr(shadow) as usize;
@@ -8047,7 +8058,10 @@ impl Batch {
                 copy_mapped(dst as *mut u8, src as *const u8, len, false);
             }
         } else {
-            let fills = std::mem::take(&mut self.fills);
+            // The next fills start with room for as many as these: an empty
+            // vector regrew from nothing every time (profile run 20).
+            let room = self.fills.len();
+            let fills = std::mem::replace(&mut self.fills, Vec::with_capacity(room));
             crate::shadow::wide_each(fills.len().div_ceil(PART), move |i| {
                 for &(dst, src, len) in fills.iter().skip(i * PART).take(PART) {
                     copy_mapped(dst as *mut u8, src as *const u8, len, false);

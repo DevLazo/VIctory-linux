@@ -678,6 +678,16 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
             context.Rip = unsafe { (rsp as *const u64).read() };
             context.Rsp += 8;
         } else {
+            // Under Wine a thread suspended inside Wine's own code (a system
+            // call, the Unix side) can give an entry without unwind data, or a
+            // frame register (rbp) of 0 or outside the stack, and
+            // `RtlVirtualUnwind` then reads address 0 and faults in the thread
+            // that unwinds (seen with `VICTORY_PROFILE` under Proton). Stop the
+            // walk there instead.
+            // SAFETY: `entry` is non-null and belongs to `image`.
+            if !unwind_info_usable(unsafe { &*entry }, image, context, low, high) {
+                break;
+            }
             let (mut data, mut frame) = (null_mut(), 0);
             // SAFETY: `entry` belongs to `image`; the context is our copy.
             unsafe {
@@ -698,6 +708,77 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
         }
         frames.push(context.Rip);
     }
+}
+
+/// Whether `RtlVirtualUnwind` can be handed `entry` for the frame in
+/// `context` without reading outside memory that is there: the image base
+/// is known, `Rip` lies in the entry's function, its unwind information is
+/// readable, and a frame register it names points into the stack `low..high`.
+fn unwind_info_usable(
+    entry: &windows_sys::Win32::System::Diagnostics::Debug::IMAGE_RUNTIME_FUNCTION_ENTRY,
+    image: u64,
+    context: &CONTEXT,
+    low: usize,
+    high: usize,
+) -> bool {
+    if image == 0 {
+        return false;
+    }
+    let (begin, end) = (image + u64::from(entry.BeginAddress), image + u64::from(entry.EndAddress));
+    if context.Rip < begin || context.Rip >= end {
+        return false;
+    }
+    // SAFETY: a plain field of the union; both names are the same RVA.
+    let info_rva = unsafe { entry.Anonymous.UnwindInfoAddress };
+    if info_rva == 0 {
+        return false;
+    }
+    let info = (image + u64::from(info_rva & !1)) as usize;
+    if !readable(info, 4) {
+        return false;
+    }
+    // SAFETY: the 4-byte UNWIND_INFO header was found readable just above.
+    let header = unsafe { (info as *const [u8; 4]).read_unaligned() };
+    let frame_register = header[3] & 0x0f;
+    if frame_register != 0 {
+        let value = match frame_register {
+            1 => context.Rcx,
+            2 => context.Rdx,
+            3 => context.Rbx,
+            4 => context.Rsp,
+            5 => context.Rbp,
+            6 => context.Rsi,
+            7 => context.Rdi,
+            8 => context.R8,
+            9 => context.R9,
+            10 => context.R10,
+            11 => context.R11,
+            12 => context.R12,
+            13 => context.R13,
+            14 => context.R14,
+            15 => context.R15,
+            _ => context.Rax,
+        } as usize;
+        if value < low || value >= high {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `len` bytes at `address` are committed and readable.
+fn readable(address: usize, len: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+    };
+    // SAFETY: zeroed is a valid MEMORY_BASIC_INFORMATION.
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a query of this process's address space into a sized buffer.
+    let n = unsafe { VirtualQuery(address as *const _, &mut info, size_of_val(&info)) };
+    if n == 0 || info.State != MEM_COMMIT || info.Protect & (PAGE_NOACCESS | PAGE_GUARD) != 0 || info.Protect == 0 {
+        return false;
+    }
+    address + len <= info.BaseAddress as usize + info.RegionSize
 }
 
 /// `module+rva`, or the bare address.

@@ -177,6 +177,22 @@ pub(crate) fn tables_done(lists: &[This]) {
     }
 }
 
+/// Flights the card has run ([`crate::host`] landing them): their lists'
+/// descriptor tables' slots are given back at once
+/// ([`crate::draw::State::tables_done`]), while the lists, their uploads
+/// and the rest of their state wait for `VICTORY_BURY_LAG` submissions
+/// more before they are recycled. Held through that lag (64 submissions,
+/// about three frames), the slots ran out in the world's bigger views:
+/// 700 to 2,100 of some 30,000 tables a frame refused and their draws
+/// dropped, things popping in and out (Linux runs 31, 32; none with a
+/// lag of 16, run 33).
+#[cfg(windows)]
+pub(crate) fn tables_landed(lists: &mut [Detached]) {
+    for list in lists {
+        list._state.tables_done();
+    }
+}
+
 /// The host list behind a title list, if there is a host GPU.
 #[cfg(windows)]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
