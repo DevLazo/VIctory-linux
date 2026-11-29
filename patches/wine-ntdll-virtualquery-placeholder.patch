@@ -1,0 +1,22 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 3efac71..5fce264 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -6062,7 +6062,16 @@ static unsigned int fill_basic_memory_info( const void *addr, MEMORY_BASIC_INFOR
+         BYTE vprot;
+ 
+         info->AllocationBase = alloc_base;
+-        info->RegionSize = get_committed_size( view, base, ~(size_t)0, &vprot, ~VPROT_WRITEWATCH );
++        /* A free placeholder has no committed page and every page has the same
++         * (zero) vprot (free_pages_preserve_placeholder): its region is the
++         * rest of the view, with no walk of its pages under virtual_mutex. */
++        if (view->protect & VPROT_FREE_PLACEHOLDER)
++        {
++            vprot = get_page_vprot( base );
++            info->RegionSize = (char *)view->base + view->size - base;
++        }
++        else
++            info->RegionSize = get_committed_size( view, base, ~(size_t)0, &vprot, ~VPROT_WRITEWATCH );
+         info->State = (vprot & VPROT_COMMITTED) ? MEM_COMMIT : MEM_RESERVE;
+         info->Protect = (vprot & VPROT_COMMITTED) ? get_win32_prot( vprot, view->protect ) : 0;
+         info->AllocationProtect = get_win32_prot( view->protect, view->protect );
