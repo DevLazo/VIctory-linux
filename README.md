@@ -124,7 +124,7 @@ dumps (`VICTORY_STACKS`).
 
 ### Lutris
 
-Executable: a `run.bat` next to `victory.exe` (Lutris does not capture the
+Executable: create a `run.bat` file next to `victory.exe` (Lutris does not capture the
 Windows console, so the log goes to a file):
 
 ```
